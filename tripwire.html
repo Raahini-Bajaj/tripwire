@@ -1,0 +1,584 @@
+<title>Tripwire</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Schibsted+Grotesk:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: ops console. Summary strip, then live feed (left) beside review queue and case detail (right), then charts, then rules and tuning. */
+:root{
+  --bg:#f1f3f8;--surface:#ffffff;--surface2:#e7ebf3;--line:#d3dae6;
+  --fg:#0e1628;--muted:#56617a;--accent:#2b47d4;--accent-fg:#ffffff;
+  --ok:#137a50;--warn:#a2650a;--bad:#c02b38;
+  --sans:'Schibsted Grotesk',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0a0f1e;--surface:#121a2e;--surface2:#1a2440;--line:#27335a;
+  --fg:#e6eaf5;--muted:#93a0bf;--accent:#8ba1ff;--accent-fg:#0a0f1e;
+  --ok:#3dd598;--warn:#f0b74a;--bad:#ff6b78;color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0a0f1e;--surface:#121a2e;--surface2:#1a2440;--line:#27335a;
+  --fg:#e6eaf5;--muted:#93a0bf;--accent:#8ba1ff;--accent-fg:#0a0f1e;
+  --ok:#3dd598;--warn:#f0b74a;--bad:#ff6b78;color-scheme:dark}
+
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:14px;line-height:1.45;
+  padding-block:20px 32px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1360px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+h1{font-size:26px;letter-spacing:-.02em;line-height:1.1;margin:0;font-weight:700}
+h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;margin:0;font-weight:600}
+p{margin:0}
+.sub{color:var(--muted);margin-top:4px}
+.mono,.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.num{text-align:right}
+.hint{color:var(--muted);font-size:12px}
+
+.top{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:flex-end;justify-content:space-between}
+.controls{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center}
+.fld{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+.fld output{font-family:var(--mono);color:var(--fg);min-width:3ch}
+select,input[type=number]{font:inherit;color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 8px;max-width:100%}
+input[type=range]{accent-color:var(--accent);width:120px;max-width:100%}
+.btn{font:inherit;color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:7px 12px;cursor:pointer}
+.btn:hover{background:var(--surface2)}
+.btn.primary{background:var(--accent);color:var(--accent-fg);border-color:transparent}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}
+.btn.small{padding:4px 10px;font-size:13px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.live{display:inline-flex;align-items:center;gap:8px;font:500 12px var(--mono);color:var(--ok);padding:5px 10px;border:1px solid var(--line);border-radius:999px;background:var(--surface)}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--ok);animation:pulse 1.6s ease-in-out infinite}
+.live.off{color:var(--muted)}.live.off i{background:var(--muted);animation:none}
+@keyframes pulse{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.live i{animation:none}}
+
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.stat{background:var(--surface);padding:12px 14px;min-width:0}
+.stat .k{font:500 11px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.stat .v{font:600 23px var(--mono);font-variant-numeric:tabular-nums;margin-top:4px;overflow-wrap:anywhere}
+.stat .s{font-size:12px;color:var(--muted);margin-top:2px}
+
+.grid{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:16px;align-items:start}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:980px){.grid,.two{grid-template-columns:minmax(0,1fr)}}
+.stack{display:flex;flex-direction:column;gap:16px;min-width:0}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:8px;min-width:0;overflow:hidden}
+.panel>header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.pad{padding:14px}
+.scroll{overflow-x:auto}
+.feedwrap{max-height:600px;overflow:auto}
+
+table{border-collapse:collapse;width:100%;min-width:760px;font-size:13px}
+th{position:sticky;top:0;background:var(--surface);text-align:left;font:500 11px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:8px 10px;border-bottom:1px solid var(--line);z-index:1}
+th.num{text-align:right}
+td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:middle;white-space:nowrap}
+td .sm{display:block;font:400 11px var(--mono);color:var(--muted)}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:color-mix(in srgb,var(--surface2) 55%,transparent)}
+tbody tr.sel{background:var(--surface2)}
+
+.pill{display:inline-block;font:500 11px var(--mono);padding:2px 8px;border-radius:999px;text-transform:uppercase;letter-spacing:.05em}
+.p-approve{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.p-review{color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)}
+.p-decline{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}
+.p-done{color:var(--muted);background:var(--surface2)}
+.sb{display:flex;align-items:center;gap:8px;justify-content:flex-end}
+.sb i{display:block;position:relative;width:56px;height:6px;border-radius:3px;background:var(--surface2);overflow:hidden}
+.sb b{position:absolute;left:0;top:0;bottom:0}
+.f-approve{background:var(--ok)}.f-review{background:var(--warn)}.f-decline{background:var(--bad)}
+
+.case{display:grid;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.case:last-child{border-bottom:0}
+.case .row{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
+.case .why{color:var(--muted);font-size:13px}
+.case .acts{display:flex;gap:8px;flex-wrap:wrap}
+.case.sel{background:var(--surface2)}
+#queue{max-height:330px;overflow:auto}
+.foot{display:flex;flex-wrap:wrap;gap:6px 12px;justify-content:space-between;align-items:center;padding:10px 14px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.empty{color:var(--muted);padding:14px}
+
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:12px 0}
+.kv dt{color:var(--muted)}.kv dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.big{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.big .n{font:600 40px var(--mono);line-height:1;font-variant-numeric:tabular-nums}
+.gauge{position:relative;height:10px;border-radius:5px;background:var(--surface2);margin:12px 0 22px}
+.gauge b{position:absolute;left:0;top:0;bottom:0;border-radius:5px}
+.gauge u{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--fg);opacity:.55;text-decoration:none}
+.gauge u span{position:absolute;top:100%;left:50%;transform:translateX(-50%);font:400 10px var(--mono);color:var(--muted);white-space:nowrap;margin-top:3px}
+.hit{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:8px 0;border-top:1px solid var(--line)}
+.hit .t{font-weight:600}.hit .d{grid-column:1/-1;color:var(--muted);font-size:13px}
+.hit .w{font:500 12px var(--mono)}
+.hit .bar{grid-column:1/-1;height:4px;border-radius:2px;background:var(--surface2);overflow:hidden}
+.hit .bar b{display:block;height:100%;background:var(--accent)}
+.truth{margin-top:12px;padding:8px 10px;border-radius:6px;background:var(--surface2);font-size:12px;color:var(--muted)}
+
+svg{display:block;width:100%;height:auto}
+svg text{font:10px var(--mono);fill:var(--muted)}
+.gl{stroke:var(--line);stroke-width:1}
+.b-a{fill:var(--ok)}.b-r{fill:var(--warn)}.b-d{fill:var(--bad)}
+.tl{stroke:var(--fg);stroke-width:1;stroke-dasharray:3 3;opacity:.6}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);padding:0 14px 12px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+
+.rule{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:start;padding:10px 14px;border-bottom:1px solid var(--line)}
+.rule:last-child{border-bottom:0}
+.rule input{margin-top:3px;accent-color:var(--accent);width:16px;height:16px}
+.rule .t{font-weight:600}.rule .d{color:var(--muted);font-size:13px}
+.rule .c{font:500 12px var(--mono);color:var(--muted);white-space:nowrap}
+.sliders{display:grid;gap:12px;padding:14px;border-bottom:1px solid var(--line)}
+.sliders .fld{justify-content:space-between}
+.sliders input[type=range]{width:min(220px,55%)}
+.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:14px}
+.form label{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:12px;min-width:0}
+.form select,.form input[type=number]{width:100%;color:var(--fg);font-size:14px}
+.form .full{grid-column:1/-1}
+.form .chk{flex-direction:row;align-items:center;gap:8px;font-size:13px}
+#tout{padding:0 14px 14px}
+#tout .hit:first-of-type{border-top:1px solid var(--line)}
+.foot-note{color:var(--muted);font-size:12px}
+@media (max-width:520px){.form{grid-template-columns:minmax(0,1fr)}}
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Tripwire</h1>
+      <p class="sub">Live fraud scoring for card and UPI payments</p>
+    </div>
+    <div class="controls">
+      <span class="live" id="live"><i></i><span id="live-t">Live · simulated stream</span></span>
+      <label class="fld" for="speed">Speed
+        <select id="speed">
+          <option value="2">2 / sec</option>
+          <option value="5" selected>5 / sec</option>
+          <option value="10">10 / sec</option>
+          <option value="20">20 / sec</option>
+        </select>
+      </label>
+      <label class="fld" for="rate">Fraud in traffic
+        <input type="range" id="rate" min="0" max="15" step="1" value="4">
+        <output id="rate-o" for="rate">4%</output>
+      </label>
+      <button class="btn primary" id="pause" type="button">Pause</button>
+      <button class="btn" id="reset" type="button">Reset</button>
+    </div>
+  </header>
+
+  <section class="stats" aria-label="Summary">
+    <div class="stat"><div class="k">Processed</div><div class="v" id="s-n">0</div><div class="s" id="s-n-s"></div></div>
+    <div class="stat"><div class="k">Approved</div><div class="v" id="s-ok">0%</div><div class="s" id="s-ok-s"></div></div>
+    <div class="stat"><div class="k">Needs review</div><div class="v" id="s-rv">0</div><div class="s" id="s-rv-s"></div></div>
+    <div class="stat"><div class="k">Declined</div><div class="v" id="s-dc">0</div><div class="s" id="s-dc-s"></div></div>
+    <div class="stat"><div class="k">Fraud caught</div><div class="v" id="s-fc">0%</div><div class="s" id="s-fc-s"></div></div>
+    <div class="stat"><div class="k">False alerts</div><div class="v" id="s-fa">0%</div><div class="s" id="s-fa-s"></div></div>
+    <div class="stat"><div class="k">Fraud stopped</div><div class="v" id="s-fs">₹0</div><div class="s" id="s-fs-s"></div></div>
+    <div class="stat"><div class="k">Scoring time</div><div class="v" id="s-ms">0 ms</div><div class="s">per transaction, in this browser</div></div>
+  </section>
+
+  <main class="grid">
+    <section class="panel" aria-label="Live transactions">
+      <header><h2>Live transactions</h2><span class="hint">Newest first. Select a row to see why it scored that way.</span></header>
+      <div class="feedwrap">
+        <table>
+          <thead><tr><th>Time</th><th>Customer</th><th>Merchant</th><th>Channel</th><th>Location</th><th class="num">Amount</th><th class="num">Risk</th><th>Decision</th></tr></thead>
+          <tbody id="feed"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="stack">
+      <section class="panel" aria-label="Review queue">
+        <header><h2>Needs a decision</h2><span class="hint" id="q-count"></span></header>
+        <div id="queue"></div>
+        <div class="foot"><span id="q-stat"></span><button class="btn small" id="unblock" type="button">Clear card blocks</button></div>
+      </section>
+      <section class="panel" aria-label="Case detail">
+        <header><h2>Why it scored this way</h2></header>
+        <div id="detail" class="pad"></div>
+      </section>
+    </div>
+  </main>
+
+  <section class="two">
+    <div class="panel">
+      <header><h2>Traffic by decision</h2><span class="hint">Last 60 seconds, 2 s buckets</span></header>
+      <div class="pad" id="c-traffic"></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>Approve</span><span><i style="background:var(--warn)"></i>Review</span><span><i style="background:var(--bad)"></i>Decline</span></div>
+    </div>
+    <div class="panel">
+      <header><h2>Risk score distribution</h2><span class="hint">Bar height is square-root scaled</span></header>
+      <div class="pad" id="c-dist"></div>
+      <div class="legend"><span>Dashed lines mark the review and decline thresholds</span></div>
+    </div>
+  </section>
+
+  <section class="two">
+    <div class="panel">
+      <header><h2>Detection rules</h2><span class="hint">Switch a rule off to see what it was catching</span></header>
+      <div id="rules"></div>
+    </div>
+    <div class="stack">
+      <section class="panel">
+        <header><h2>Thresholds</h2><span class="hint">Score is 0 to 100</span></header>
+        <div class="sliders">
+          <label class="fld" for="thr-r">Send to review at <input type="range" id="thr-r" min="10" max="90" step="1" value="40"><output id="thr-r-o" for="thr-r">40</output></label>
+          <label class="fld" for="thr-d">Decline at <input type="range" id="thr-d" min="15" max="100" step="1" value="70"><output id="thr-d-o" for="thr-d">70</output></label>
+        </div>
+        <p class="hint" style="padding:10px 14px">Lower thresholds catch more fraud and annoy more genuine customers. Watch Fraud caught and False alerts as you move them.</p>
+      </section>
+      <section class="panel">
+        <header><h2>Try a transaction</h2><span class="hint">Scored against the live customer profile</span></header>
+        <form class="form" id="tform">
+          <label class="full" for="t-cust">Customer<select id="t-cust"></select></label>
+          <label for="t-amt">Amount (₹)<input type="number" id="t-amt" min="1" step="1" value="42000"></label>
+          <label for="t-ch">Channel<select id="t-ch"><option>Card present</option><option selected>Online</option><option>UPI</option></select></label>
+          <label for="t-city">Location<select id="t-city"></select></label>
+          <label for="t-mcc">Merchant category<select id="t-mcc"></select></label>
+          <label class="chk full" for="t-dev"><input type="checkbox" id="t-dev" checked> Device has never been used on this account</label>
+          <div class="full"><button class="btn primary" type="submit">Score it</button></div>
+        </form>
+        <div id="tout"></div>
+      </section>
+    </div>
+  </section>
+
+  <p class="foot-note">All customers, cards and payments here are simulated and generated in your browser. Scores come from the rules above plus a per-customer spending model that keeps learning from approved payments. Fraud caught and False alerts are measured against the labels the simulator assigns.</p>
+</div>
+
+<script>
+(function(){
+'use strict';
+var $=function(s){return document.querySelector(s)};
+function rnd(a,b){return a+Math.random()*(b-a)}
+function pick(a){return a[Math.floor(Math.random()*a.length)]}
+function gauss(){var u=1-Math.random(),v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+function inr(n){return '₹'+Math.round(n).toLocaleString('en-IN')}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function hex(){var h=Math.floor(Math.random()*65536).toString(16).toUpperCase();return ('0000'+h).slice(-4)}
+function setT(id,v){var e=document.getElementById(id);if(e)e.textContent=v}
+function pct(x){return (x*100).toFixed(x>=0.995||x===0?0:1)+'%'}
+
+var NAMES=['Aarav Reddy','Meera Iyer','Rohan Gupta','Sana Khan','Vikram Rao','Ananya Das','Kabir Mehta','Isha Nair','Arjun Patel','Divya Menon','Imran Sheikh','Lakshmi Pillai','Rahul Verma','Nisha Kapoor','Suresh Babu','Tara Joshi','Harsh Vyas','Pooja Bhat','Farhan Ali','Kavya Hegde','Naveen Kumar','Ritu Agarwal','Manoj Tiwari','Sneha Kulkarni','Deepak Chawla','Anjali Sinha','Yash Malhotra','Fatima Begum','Karthik Subramanian','Preeti Saxena','Amit Banerjee','Revathi Raman','Sameer Joshi','Ayesha Siddiqui','Gaurav Bansal','Neha Pandey','Tejas Shetty','Bhavna Rathod','Dev Chopra','Shalini Murthy'];
+var CITIES={'Hyderabad':[17.385,78.487,'IN'],'Mumbai':[19.076,72.878,'IN'],'Delhi':[28.614,77.209,'IN'],'Bengaluru':[12.972,77.595,'IN'],'Chennai':[13.083,80.271,'IN'],'Kolkata':[22.573,88.364,'IN'],'Dubai':[25.205,55.271,'AE'],'Singapore':[1.352,103.82,'SG'],'London':[51.507,-0.128,'GB'],'New York':[40.713,-74.006,'US'],'Lagos':[6.524,3.379,'NG']};
+var FOREIGN=['Lagos','London','Dubai','Singapore','New York'];
+var MCC={5411:['Grocery',0],5812:['Restaurant',0],5541:['Fuel station',0],4121:['Taxi and rides',0],5311:['Department store',0.04],5815:['Digital goods',0.12],5732:['Electronics',0.16],5944:['Jewellery',0.28],4829:['Money transfer',0.42],7995:['Betting and gambling',0.5],6051:['Crypto and quasi-cash',0.55]};
+var RULES={
+  velocity:{name:'Velocity burst',desc:'Four or more attempts on one card within 60 seconds',on:true,fires:0},
+  testing:{name:'Card testing',desc:'Three or more charges under ₹100 within 2 minutes',on:true,fires:0},
+  spike:{name:'Spending anomaly',desc:'Amount far above what this customer normally spends (z-score over 3)',on:true,fires:0},
+  travel:{name:'Impossible travel',desc:'Two locations further apart than a flight could cover in the time between them',on:true,fires:0},
+  device:{name:'New device',desc:'Payment from a device never seen on the account',on:true,fires:0},
+  mcc:{name:'Risky merchant category',desc:'Crypto, betting, money transfer, jewellery and similar',on:true,fires:0},
+  geo:{name:'First payment from a country',desc:'The customer has never paid from this country before',on:true,fires:0}
+};
+var DECISION_LABEL={approve:'Approve',review:'Review',decline:'Decline'};
+var cfg={review:40,decline:70,rate:4,speed:5};
+var S,running=true,dirty=true,dirtyDetail=true,lastN=0,lastT=Date.now(),tps=0;
+
+function km(a,b){var t=Math.PI/180,R=6371,dLa=(b[0]-a[0])*t,dLo=(b[1]-a[1])*t;
+  var x=Math.pow(Math.sin(dLa/2),2)+Math.cos(a[0]*t)*Math.cos(b[0]*t)*Math.pow(Math.sin(dLo/2),2);
+  return 2*R*Math.asin(Math.sqrt(x))}
+
+function init(){
+  S={simNow:Date.now(),customers:[],feed:[],review:[],queue:[],blocked:new Set(),n:0,
+    cnt:{approve:0,review:0,decline:0},tp:0,fp:0,fn:0,fraudN:0,legitN:0,stopped:0,leaked:0,
+    engMs:0,hist:[0,0,0,0,0,0,0,0,0,0],buckets:[],bucketT:0,resolved:0,correct:0,seq:1000,selected:null};
+  Object.keys(RULES).forEach(function(k){RULES[k].fires=0});
+  for(var i=0;i<NAMES.length;i++){
+    var home=pick(['Hyderabad','Hyderabad','Mumbai','Delhi','Bengaluru','Chennai','Kolkata']);
+    var avg=Math.round(Math.exp(rnd(Math.log(250),Math.log(4500))));
+    S.customers.push({id:'C-'+(1001+i),name:NAMES[i],card:'•••• '+Math.floor(rnd(1000,9999)),home:home,avg:avg,
+      devices:new Set(['DV-'+hex(),'DV-'+hex()].slice(0,1+(i%2))),mccs:[5411,5411,5812,5812,5541,4121,5311],
+      n:8,mean:avg,m2:Math.pow(avg*0.5,2)*7,last:{t:S.simNow-rnd(10,50)*60000,city:home},recent:[],countries:new Set(['IN'])});
+  }
+  for(var k=0;k<140;k++){processNext()}
+  var first=S.feed.filter(function(t){return t.decision!=='approve'})[0];
+  S.selected=first||null;
+  dirty=dirtyDetail=true;
+}
+
+function newDevice(){return 'DV-'+hex()}
+function normalDraft(){
+  var c=pick(S.customers),risky=Math.random()<0.035,big=!risky&&Math.random()<0.015;
+  var mcc=risky?pick([6051,7995,4829,5944,5732]):big?5732:pick(c.mccs);
+  var amount=risky?c.avg*rnd(0.8,3.2):big?c.avg*rnd(3.6,6):Math.exp(Math.log(c.avg)+0.45*gauss());
+  var ch=pick(['Card present','Card present','Online','UPI','UPI']);
+  var device=ch==='Card present'?null:(Math.random()<0.012?newDevice():pick(Array.from(c.devices)));
+  return {c:c,amount:Math.max(10,amount),mcc:mcc,channel:ch,city:c.home,device:device,fraud:false,scenario:'',dt:rnd(10,40)*1000};
+}
+function scenario(){
+  var c=pick(S.customers),r=Math.random(),out=[],dev=newDevice(),far=pick(FOREIGN);
+  if(r<0.30){
+    out.push({c:c,amount:c.avg*rnd(5,12),mcc:pick([5732,5944,6051,4829]),channel:'Online',city:far,device:dev,fraud:true,scenario:'Account takeover',dt:rnd(20,60)*1000});
+    if(Math.random()<0.5)out.push({c:c,amount:c.avg*rnd(4,9),mcc:pick([5732,5944]),channel:'Online',city:far,device:dev,fraud:true,scenario:'Account takeover',dt:rnd(3,10)*1000});
+  }else if(r<0.55){
+    var k=4+Math.floor(Math.random()*3);
+    for(var i=0;i<k;i++)out.push({c:c,amount:rnd(1,80),mcc:5815,channel:'Online',city:far,device:dev,fraud:true,scenario:'Card testing',dt:rnd(1,4)*1000});
+    out.push({c:c,amount:c.avg*rnd(3,7),mcc:5732,channel:'Online',city:far,device:dev,fraud:true,scenario:'Card testing',dt:rnd(2,5)*1000});
+  }else if(r<0.75){
+    out.push({c:c,amount:c.avg*rnd(1.5,4),mcc:pick([5732,5944,5311]),channel:'Card present',city:far,device:null,fraud:true,scenario:'Cloned card in another city',dt:rnd(20,60)*1000});
+  }else if(r<0.90){
+    out.push({c:c,amount:c.avg*rnd(8,18),mcc:4829,channel:'UPI',city:c.home,device:dev,fraud:true,scenario:'Mule transfer',dt:rnd(20,60)*1000});
+  }else{
+    out.push({c:c,amount:c.avg*rnd(2.2,3.0),mcc:pick([5411,5311,5812]),channel:'Online',city:c.home,device:pick(Array.from(c.devices)),fraud:true,scenario:'Low-and-slow misuse',dt:rnd(20,60)*1000});
+  }
+  return out;
+}
+
+function evaluate(tx,c){
+  var hits=[];
+  function add(id,w,detail){if(RULES[id].on&&w>0)hits.push({id:id,w:Math.min(w,0.92),detail:detail})}
+  if(S.blocked.has(c.id)){
+    return {score:100,hits:[{id:'blocked',w:1,detail:'This card was blocked after an analyst confirmed fraud'}],decision:'decline'};
+  }
+  var win=c.recent.filter(function(r){return tx.t-r.t<=60000});
+  if(win.length>=3)add('velocity',0.3+0.12*(win.length-3),(win.length+1)+' attempts on this card within 60 seconds');
+  var small=c.recent.filter(function(r){return tx.t-r.t<=120000&&r.amt<100}).length;
+  if(tx.amount<100&&small>=2)add('testing',0.45+0.08*(small-2),(small+1)+' charges under ₹100 within 2 minutes, a card-testing pattern');
+  var sd=Math.sqrt(c.m2/(c.n-1))||1,z=(tx.amount-c.mean)/sd;
+  if(z>3)add('spike',0.12+0.18*(z-3),inr(tx.amount)+' is '+(tx.amount/c.mean).toFixed(1)+'× this customer’s usual spend (z = '+z.toFixed(1)+')');
+  if(c.last&&c.last.city!==tx.city){
+    var d=km(CITIES[c.last.city],CITIES[tx.city]),mins=Math.max(1,(tx.t-c.last.t)/60000),speed=d/(mins/60);
+    if(d>300&&speed>900)add('travel',0.65,'Last seen in '+c.last.city+', now '+tx.city+' ('+Math.round(d).toLocaleString('en-IN')+' km) '+Math.round(mins)+' min later, faster than any flight');
+  }
+  if(tx.device&&!c.devices.has(tx.device))add('device',tx.amount>2*c.mean?0.36:0.16,'Device '+tx.device+' has never been used on this account');
+  var m=MCC[tx.mcc];
+  if(m[1]>0)add('mcc',m[1]*(0.45+0.55*Math.min(1,tx.amount/(3*c.mean))),m[0]+' (MCC '+tx.mcc+') carries elevated chargeback risk');
+  if(!c.countries.has(tx.country))add('geo',0.25,'First payment from '+tx.country+' on this account');
+  var keep=1;hits.forEach(function(h){keep*=1-h.w});
+  var score=Math.round((1-keep)*100);
+  hits.sort(function(a,b){return b.w-a.w});
+  return {score:score,hits:hits,decision:score>=cfg.decline?'decline':score>=cfg.review?'review':'approve'};
+}
+function learn(c,tx){
+  c.n++;var d=tx.amount-c.mean;c.mean+=d/c.n;c.m2+=d*(tx.amount-c.mean);
+  if(tx.device)c.devices.add(tx.device);
+  c.countries.add(tx.country);
+}
+function commit(tx,c){
+  c.recent.push({t:tx.t,amt:tx.amount});
+  while(c.recent.length&&tx.t-c.recent[0].t>300000)c.recent.shift();
+  if(tx.decision!=='decline')c.last={t:tx.t,city:tx.city};
+  if(tx.decision==='approve')learn(c,tx);
+}
+function bucketNow(){
+  var idx=Math.floor(Date.now()/2000);
+  if(!S.buckets.length){S.bucketT=idx;S.buckets.push({a:0,r:0,d:0})}
+  while(S.bucketT<idx){S.bucketT++;S.buckets.push({a:0,r:0,d:0})}
+  while(S.buckets.length>30)S.buckets.shift();
+  return S.buckets[S.buckets.length-1];
+}
+function processNext(){
+  var d;
+  if(S.queue.length)d=S.queue.shift();
+  else if(Math.random()<cfg.rate/100/1.8){S.queue=scenario();d=S.queue.shift()}
+  else d=normalDraft();
+  S.simNow+=d.dt;
+  var c=d.c;
+  var tx={id:'T-'+(S.seq++),t:S.simNow,c:c,amount:Math.round(d.amount),mcc:d.mcc,channel:d.channel,city:d.city,country:CITIES[d.city][2],device:d.device,fraud:d.fraud,scenario:d.scenario};
+  var t0=performance.now();
+  var res=evaluate(tx,c);
+  S.engMs+=performance.now()-t0;
+  tx.score=res.score;tx.hits=res.hits;tx.decision=res.decision;
+  commit(tx,c);
+  S.n++;S.cnt[tx.decision]++;
+  if(tx.fraud){S.fraudN++;if(tx.decision==='approve'){S.fn++;S.leaked+=tx.amount}else{S.tp++;if(tx.decision==='decline')S.stopped+=tx.amount}}
+  else{S.legitN++;if(tx.decision!=='approve')S.fp++}
+  S.hist[Math.min(9,Math.floor(tx.score/10))]++;
+  bucketNow()[{approve:'a',review:'r',decline:'d'}[tx.decision]]++;
+  tx.hits.forEach(function(h){if(RULES[h.id])RULES[h.id].fires++});
+  S.feed.unshift(tx);if(S.feed.length>400)S.feed.pop();
+  if(tx.decision==='review'){S.review.unshift(tx);if(S.review.length>40)S.review.pop()}
+  dirty=true;
+}
+
+function resolve(id,act){
+  var i=S.review.findIndex(function(t){return t.id===id});
+  if(i<0)return;
+  var tx=S.review.splice(i,1)[0];tx.resolved=act;S.resolved++;
+  if(act==='block'){
+    S.blocked.add(tx.c.id);
+    if(tx.fraud){S.correct++;S.stopped+=tx.amount}
+  }else{
+    if(!tx.fraud)S.correct++;else S.leaked+=tx.amount;
+    learn(tx.c,tx);
+  }
+  dirty=dirtyDetail=true;
+}
+function findTx(id){
+  return S.feed.find(function(t){return t.id===id})||S.review.find(function(t){return t.id===id})||null;
+}
+
+function pill(tx){
+  if(tx.resolved)return '<span class="pill p-done">'+(tx.resolved==='block'?'Blocked':'Released')+'</span>';
+  return '<span class="pill p-'+tx.decision+'">'+DECISION_LABEL[tx.decision]+'</span>';
+}
+function sbar(tx){
+  return '<span class="sb"><i><b class="f-'+tx.decision+'" style="width:'+tx.score+'%"></b></i><span class="mono">'+tx.score+'</span></span>';
+}
+function timeOf(t){return new Date(t).toLocaleTimeString('en-GB')}
+
+function renderStats(){
+  var n=S.n||1,now=Date.now();
+  if(now-lastT>=1000){tps=(S.n-lastN)/((now-lastT)/1000);lastN=S.n;lastT=now}
+  setT('s-n',S.n.toLocaleString('en-IN'));setT('s-n-s',tps.toFixed(1)+' per second');
+  setT('s-ok',pct(S.cnt.approve/n));setT('s-ok-s',S.cnt.approve.toLocaleString('en-IN')+' payments');
+  setT('s-rv',S.review.length);setT('s-rv-s',S.cnt.review.toLocaleString('en-IN')+' flagged so far');
+  setT('s-dc',S.cnt.decline.toLocaleString('en-IN'));setT('s-dc-s',pct(S.cnt.decline/n)+' of traffic');
+  setT('s-fc',S.fraudN?pct(S.tp/S.fraudN):'n/a');setT('s-fc-s',S.tp+' of '+S.fraudN+' fraud attempts');
+  setT('s-fa',S.legitN?pct(S.fp/S.legitN):'n/a');setT('s-fa-s',S.fp+' of '+S.legitN.toLocaleString('en-IN')+' genuine payments');
+  setT('s-fs',inr(S.stopped));setT('s-fs-s','Leaked through: '+inr(S.leaked));
+  var ms=S.engMs/n;setT('s-ms',ms<0.01?'<0.01 ms':ms.toFixed(2)+' ms');
+}
+function renderFeed(){
+  var rows=S.feed.slice(0,45).map(function(tx){
+    return '<tr data-id="'+tx.id+'" tabindex="0" class="'+(S.selected&&S.selected.id===tx.id?'sel':'')+'">'+
+      '<td class="mono">'+timeOf(tx.t)+'</td>'+
+      '<td>'+esc(tx.c.name)+'<span class="sm">'+tx.c.card+'</span></td>'+
+      '<td>'+MCC[tx.mcc][0]+'<span class="sm">MCC '+tx.mcc+'</span></td>'+
+      '<td>'+tx.channel+'</td><td>'+tx.city+'</td>'+
+      '<td class="num">'+inr(tx.amount)+'</td><td>'+sbar(tx)+'</td><td>'+pill(tx)+'</td></tr>';
+  }).join('');
+  $('#feed').innerHTML=rows;
+}
+function renderQueue(){
+  setT('q-count',S.review.length?S.review.length+' waiting':'');
+  if(!S.review.length){$('#queue').innerHTML='<p class="empty">Nothing waiting. Payments scoring between the review and decline thresholds will appear here.</p>'}
+  else $('#queue').innerHTML=S.review.slice(0,12).map(function(tx){
+    var top=tx.hits[0]?tx.hits[0].detail:'No single rule stands out';
+    return '<div class="case'+(S.selected&&S.selected.id===tx.id?' sel':'')+'" data-id="'+tx.id+'">'+
+      '<div class="row"><strong>'+esc(tx.c.name)+'</strong><span class="mono">'+inr(tx.amount)+' · '+tx.score+'</span></div>'+
+      '<div class="why">'+esc(top)+'</div>'+
+      '<div class="acts"><button class="btn small danger" type="button" data-act="block" data-id="'+tx.id+'">Block card</button>'+
+      '<button class="btn small" type="button" data-act="release" data-id="'+tx.id+'">Release</button></div></div>';
+  }).join('');
+  setT('q-stat',S.resolved?S.resolved+' resolved, '+Math.round(S.correct/S.resolved*100)+'% matched the simulator’s label':'Analyst calls are checked against the simulator’s labels');
+  $('#unblock').hidden=!S.blocked.size;
+  $('#unblock').textContent='Clear '+S.blocked.size+' card block'+(S.blocked.size===1?'':'s');
+}
+function hitsHtml(hits){
+  if(!hits.length)return '<p class="hint" style="padding:10px 0">No rule fired. This matches the customer’s usual behaviour.</p>';
+  return hits.map(function(h){
+    var name=RULES[h.id]?RULES[h.id].name:'Card blocked';
+    return '<div class="hit"><span class="t">'+name+'</span><span class="w">'+Math.round(h.w*100)+' pts</span><span class="d">'+esc(h.detail)+'</span><span class="bar"><b style="width:'+Math.round(h.w*100)+'%"></b></span></div>';
+  }).join('');
+}
+function renderDetail(){
+  var tx=S.selected;
+  if(!tx){$('#detail').innerHTML='<p class="hint">Select a transaction to see the rules that fired and how much each added to the score.</p>';return}
+  var open=tx.decision==='review'&&!tx.resolved&&S.review.indexOf(tx)>=0;
+  $('#detail').innerHTML=
+    '<div class="big"><span class="n">'+tx.score+'</span>'+pill(tx)+'</div>'+
+    '<div class="gauge"><b class="f-'+tx.decision+'" style="width:'+tx.score+'%"></b><u style="left:'+cfg.review+'%"><span>review '+cfg.review+'</span></u><u style="left:'+cfg.decline+'%"><span>decline '+cfg.decline+'</span></u></div>'+
+    '<dl class="kv"><dt>Customer</dt><dd>'+esc(tx.c.name)+' · '+tx.c.card+'</dd>'+
+    '<dt>Amount</dt><dd class="mono">'+inr(tx.amount)+' <span class="hint">(usual '+inr(tx.c.mean)+')</span></dd>'+
+    '<dt>Merchant</dt><dd>'+MCC[tx.mcc][0]+'</dd><dt>Channel</dt><dd>'+tx.channel+'</dd>'+
+    '<dt>Location</dt><dd>'+tx.city+', '+tx.country+'</dd><dt>Device</dt><dd class="mono">'+(tx.device||'Card terminal')+'</dd></dl>'+
+    hitsHtml(tx.hits)+
+    (open?'<div class="acts" style="display:flex;gap:8px;margin-top:12px"><button class="btn small danger" type="button" data-act="block" data-id="'+tx.id+'">Block card</button><button class="btn small" type="button" data-act="release" data-id="'+tx.id+'">Release</button></div>':'')+
+    '<div class="truth">Simulator label: '+(tx.fraud?'fraud ('+esc(tx.scenario)+')':'genuine customer payment')+'</div>';
+}
+function renderTraffic(){
+  bucketNow();
+  var W=600,H=170,l=34,r=8,t=8,b=22,pw=W-l-r,ph=H-t-b,B=S.buckets,N=30,bw=pw/N;
+  var mx=5;B.forEach(function(x){mx=Math.max(mx,x.a+x.r+x.d)});
+  mx=Math.ceil(mx/5)*5;
+  var y=function(v){return t+ph-v/mx*ph};
+  var s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Transactions per two seconds, stacked by decision">';
+  [0,mx/2,mx].forEach(function(v){s+='<line class="gl" x1="'+l+'" x2="'+(W-r)+'" y1="'+y(v)+'" y2="'+y(v)+'"/><text x="'+(l-5)+'" y="'+(y(v)+3)+'" text-anchor="end">'+Math.round(v)+'</text>'});
+  B.forEach(function(x,i){
+    var px=l+(N-B.length+i)*bw+1,cy=t+ph;
+    [['a',x.a,'b-a'],['r',x.r,'b-r'],['d',x.d,'b-d']].forEach(function(p){
+      if(!p[1])return;var h=p[1]/mx*ph;cy-=h;
+      s+='<rect class="'+p[2]+'" x="'+px.toFixed(1)+'" y="'+cy.toFixed(1)+'" width="'+(bw-2).toFixed(1)+'" height="'+h.toFixed(1)+'"/>';
+    });
+  });
+  s+='<text x="'+l+'" y="'+(H-6)+'">60 s ago</text><text x="'+(W-r)+'" y="'+(H-6)+'" text-anchor="end">now</text></svg>';
+  $('#c-traffic').innerHTML=s;
+}
+function renderDist(){
+  var W=600,H=170,l=8,r=8,t=20,b=22,pw=W-l-r,ph=H-t-b,bw=pw/10,mx=1;
+  S.hist.forEach(function(v){mx=Math.max(mx,v)});
+  var s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Distribution of risk scores">';
+  S.hist.forEach(function(v,i){
+    var h=Math.sqrt(v/mx)*ph,mid=i*10+5,cls=mid>=cfg.decline?'b-d':mid>=cfg.review?'b-r':'b-a',x=l+i*bw;
+    if(v)s+='<rect class="'+cls+'" x="'+(x+3).toFixed(1)+'" y="'+(t+ph-h).toFixed(1)+'" width="'+(bw-6).toFixed(1)+'" height="'+h.toFixed(1)+'"/><text x="'+(x+bw/2).toFixed(1)+'" y="'+(t+ph-h-4).toFixed(1)+'" text-anchor="middle">'+v+'</text>';
+  });
+  s+='<line class="gl" x1="'+l+'" x2="'+(W-r)+'" y1="'+(t+ph)+'" y2="'+(t+ph)+'"/>';
+  [0,20,40,60,80,100].forEach(function(v){s+='<text x="'+(l+v/100*pw)+'" y="'+(H-6)+'" text-anchor="'+(v===0?'start':v===100?'end':'middle')+'">'+v+'</text>'});
+  [['review',cfg.review,'end'],['decline',cfg.decline,'start']].forEach(function(p){
+    var x=l+p[1]/100*pw;
+    s+='<line class="tl" x1="'+x+'" x2="'+x+'" y1="'+(t-4)+'" y2="'+(t+ph)+'"/><text x="'+(x+(p[2]==='end'?-4:4))+'" y="9" text-anchor="'+p[2]+'">'+p[0]+' '+p[1]+'</text>';
+  });
+  $('#c-dist').innerHTML=s+'</svg>';
+}
+function renderRuleCounts(){Object.keys(RULES).forEach(function(k){setT('fires-'+k,RULES[k].fires.toLocaleString('en-IN')+' hits')})}
+function buildRules(){
+  $('#rules').innerHTML=Object.keys(RULES).map(function(k){
+    var r=RULES[k];
+    return '<div class="rule"><input type="checkbox" id="rule-'+k+'" data-rule="'+k+'"'+(r.on?' checked':'')+'><label for="rule-'+k+'"><div class="t">'+r.name+'</div><div class="d">'+r.desc+'</div></label><span class="c" id="fires-'+k+'"></span></div>';
+  }).join('');
+}
+function renderAll(){
+  renderStats();
+  if(dirty){renderFeed();renderQueue();dirty=false}
+  if(dirtyDetail){renderDetail();dirtyDetail=false}
+  renderRuleCounts();
+}
+
+function scoreTry(e){
+  e.preventDefault();
+  var c=S.customers[+$('#t-cust').value],city=$('#t-city').value;
+  var tx={id:'try',t:S.simNow,c:c,amount:Math.max(1,Math.round(+$('#t-amt').value||1)),mcc:+$('#t-mcc').value,channel:$('#t-ch').value,city:city,country:CITIES[city][2],device:$('#t-ch').value==='Card present'?null:($('#t-dev').checked?'DV-TEST':pick(Array.from(c.devices)))};
+  var res=evaluate(tx,c);
+  tx.score=res.score;tx.decision=res.decision;
+  $('#tout').innerHTML='<div class="big" style="margin-bottom:8px"><span class="n">'+res.score+'</span><span class="pill p-'+res.decision+'">'+DECISION_LABEL[res.decision]+'</span></div>'+hitsHtml(res.hits);
+}
+function buildForm(){
+  $('#t-cust').innerHTML=S.customers.slice(0,10).map(function(c,i){return '<option value="'+i+'">'+esc(c.name)+' · usual '+inr(c.mean)+' · '+c.home+'</option>'}).join('');
+  $('#t-city').innerHTML=Object.keys(CITIES).map(function(c){return '<option'+(c==='Lagos'?' selected':'')+'>'+c+'</option>'}).join('');
+  $('#t-mcc').innerHTML=Object.keys(MCC).map(function(m){return '<option value="'+m+'"'+(m==='5732'?' selected':'')+'>'+MCC[m][0]+'</option>'}).join('');
+}
+
+function setRunning(v){
+  running=v;$('#pause').textContent=v?'Pause':'Resume';
+  $('#live').className='live'+(v?'':' off');
+  setT('live-t',v?'Live · simulated stream':'Paused');
+}
+function wire(){
+  $('#pause').addEventListener('click',function(){setRunning(!running)});
+  $('#reset').addEventListener('click',function(){init();buildForm();$('#tout').innerHTML='';renderAll();renderTraffic();renderDist()});
+  $('#speed').addEventListener('change',function(e){cfg.speed=+e.target.value});
+  $('#rate').addEventListener('input',function(e){cfg.rate=+e.target.value;setT('rate-o',cfg.rate+'%')});
+  $('#thr-r').addEventListener('input',function(e){
+    cfg.review=+e.target.value;if(cfg.decline<=cfg.review+4){cfg.decline=Math.min(100,cfg.review+5);$('#thr-d').value=cfg.decline;setT('thr-d-o',cfg.decline)}
+    setT('thr-r-o',cfg.review);dirtyDetail=true;renderDist();
+  });
+  $('#thr-d').addEventListener('input',function(e){
+    cfg.decline=+e.target.value;if(cfg.review>=cfg.decline-4){cfg.review=Math.max(10,cfg.decline-5);$('#thr-r').value=cfg.review;setT('thr-r-o',cfg.review)}
+    setT('thr-d-o',cfg.decline);dirtyDetail=true;renderDist();
+  });
+  $('#rules').addEventListener('change',function(e){var k=e.target.getAttribute('data-rule');if(k)RULES[k].on=e.target.checked});
+  $('#unblock').addEventListener('click',function(){S.blocked.clear();dirty=true});
+  $('#tform').addEventListener('submit',scoreTry);
+  function pickRow(e){
+    var b=e.target.closest('[data-act]');
+    if(b){resolve(b.getAttribute('data-id'),b.getAttribute('data-act'));return}
+    var r=e.target.closest('[data-id]');
+    if(r){var tx=findTx(r.getAttribute('data-id'));if(tx){S.selected=tx;dirty=dirtyDetail=true;renderAll()}}
+  }
+  ['#feed','#queue','#detail'].forEach(function(s){$(s).addEventListener('click',pickRow)});
+  $('#feed').addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();pickRow(e)}});
+}
+
+init();buildRules();buildForm();wire();renderAll();renderTraffic();renderDist();
+setInterval(function(){
+  if(!running)return;
+  var n=cfg.speed/10,whole=Math.floor(n);
+  if(Math.random()<n-whole)whole++;
+  for(var i=0;i<whole;i++)processNext();
+  if(!S.selected){var f=S.feed.filter(function(t){return t.decision!=='approve'})[0];if(f){S.selected=f;dirtyDetail=true}}
+},100);
+setInterval(renderAll,250);
+setInterval(function(){renderTraffic();renderDist()},500);
+})();
+</script>
